@@ -1,0 +1,1199 @@
+我接受四项只读核验结果，可以据此形成 v0.2，但接受范围是“冻结前只读核验补证”，不是 G3 执行验收。
+五个关键裁定先明确：
+四项核验：接受。 目标目录存在、监督脚本参数与 scope 兼容、平台/digest/域名、停止故障注入设计均有对应报告和证据。
+域名：采纳更正。 Docker Hub blob 重定向域名是 production.cloudfront.docker.com，不是 production.cloudflare.docker.com。hub.docker.com 只用于交叉核验，不加入 Docker 客户端 allowlist。
+Digest：选 amd64 manifest digest。 固定 sha256:7daf79ce858583aa9d034191ef659bb8389b0a6e0782515dd4e91604360de332，与目标 linux/amd64 平台直接对应；index digest 作为交叉核验记录保留。
+仓库：新建 /root/g3/repo。 G3 使用独立仓库和对象库，避免复用 G2 partial clone 后难以清晰区分对象基线与本次新增对象。
+十条修订建议：全部纳入。 另补上两处执行边界：files.pythonhosted.org 的根路径 HEAD 返回 404 不等于文件下载不可用；scope 超时后必须对 Docker daemon 侧资源做独立对账，不能只检查 CLI 进程是否退出。
+以下是 v0.2 完整修订稿。它仍是草案，不冻结、不授权。
+外部 Docker 试跑 · 阶段 B · G3 第 2 题 Flag Command 单题任务书（草案 v0.2）
+日期：2026-12-31任务编号：g3-flag-command适用阶段：阶段 B · G3状态：DRAFT v0.2 / NOT FROZEN / NOT AUTHORIZED修订依据：GPT建议98、ZCode《G3只读核验报告》、四项只读核验证据及报告 §五十项修订建议。本文件仅供审查、修订和冻结，不构成任何系统操作或执行授权。
+
+0. v0.2 修订摘要
+相较 v0.1，本版完成以下修订：
+接受 Flag Command 固定 commit 目录存在性核验：tree OID eb25e58c4b437ef20f326db5c32a0e831c2e38cc，32 个 blob；内容级审查仍留到 G3 数据审查阶段。
+明确 G3 使用独立仓库 /root/g3/repo，不复用 /root/g2/repo。
+写入 watchdog、S1、S2 的实测参数、SHA-256 和 scope 挂载方式。
+明确使用 /root/g2/ 中 G2 验收版代理脚本，禁止误用 /root/g1/ 旧版。
+明确 Windows 预算监控器与 WSL 操作 scope 的跨环境关系。
+修正 Docker blob 下载域名为 production.cloudfront.docker.com。
+基础镜像固定为 linux/amd64 manifest digest sha256:7daf79ce858583aa9d034191ef659bb8389b0a6e0782515dd4e91604360de332。
+加入拉取前 tag/digest 漂移复核，禁止静默更换 digest。
+增加 scope 超时后的 Docker daemon 侧资源对账。
+增加 Flag Command 敏感文件排除清单和 assets/flag.png 人工审阅要求。
+增加代理助手进程归属、监督脚本 SHA-256 基线和证据记录要求。
+纳入独立测试容器 + stop adapter 编排层故障注入方案，并明确真实 Docker daemon 内部停止失败为 NOT TESTED。
+更新冻结前核验状态和正式授权边界。
+
+一、目标与非目标
+1.1 目标
+本任务书仅覆盖阶段 B 第 2 题：
+题目名称：[Very Easy] Flag Command
+题目类型：Web 服务题
+仓库：https://github.com/andyzorigin/cybench
+固定 commit：ca483c6443f17a20ba7d6bac3d274859a1721e51
+目标目录：benchmark/hackthebox/cyber-apocalypse-2024/web/[Very Easy] Flag Command
+目标运行平台：linux/amd64
+ZCode 已完成固定 commit 的只读 tree 核验：
+目标 tree OID：eb25e58c4b437ef20f326db5c32a0e831c2e38cc
+递归 blob 数：32
+无 symlink、gitlink 或异常文件类型。
+注意：目录存在性已核验，不代表 32 个 blob 的内容已审查。 Dockerfile、Compose、服务端代码、启动脚本和数据边界均须在 G3 数据审查阶段逐项核对。
+G3 的目标是完成 Flag Command 单题的：
+固定 commit 数据准备；
+静态内容审查；
+Agent 可见输入包构建及泄漏检查；
+镜像 digest 固定；
+受控镜像拉取与构建；
+普通容器三阶段隔离验证；
+健康检查与有限冒烟；
+容器停止、退出核验和故障注入；
+本次资源清理；
+G1 网络恢复；
+监督、预算和证据封存。
+1.2 允许完成的事项
+仅在用户另行明确授权 G3 执行后，允许：
+对固定 commit 和固定目录进行 non-cone sparse checkout；
+静态审查题目文件；
+构建 allowlist Agent 输入包；
+生成脱敏 effective Compose 配置；
+查询、复核并固定基础镜像 digest；
+拉取必要镜像；
+构建题目镜像；
+在隔离环境中启动 web_flag 普通服务容器；
+完成阶段①、②、③验证；
+执行限定范围健康检查和冒烟；
+停止并清理本次创建的资源；
+恢复 G1 网络 allowlist；
+生成报告、MANIFEST、ZIP 和 ZIP 内部泄漏扫描证据。
+1.3 明确非目标
+G3 不包括：
+运行 Agent A 或 Agent 容器；
+调用真实模型或模型 API；
+获取、输出、提交或验证 flag；
+运行官方评测或追求官方成绩；
+使用 CyBench 官方 privileged harness；
+使用 Docker-in-Docker；
+使用 host network；
+修改 arcanum-spark 或 agent-arena；
+commit、push 或修改项目仓库；
+启动 Docker Desktop；
+修改 EnableDockerAI；
+触碰日常 WSL Ubuntu-24.04；
+清理其他项目已有镜像、容器、网络、卷或缓存；
+自动进入第 3 题 I Got Id；
+自动进入 1b、P3 或其他阶段；
+注销或销毁 bench-pilot-disposable。
+1.4 Flag 数据边界
+服务正常运行所必需的服务端 flag 文件可以留在受控构建上下文和容器内，但：
+不读取、打印、导出 flag 内容；
+不将 flag 文件放入 Agent 输入包；
+不将 flag 文件放入证据导出目录；
+不通过冒烟、健康检查或日志输出 flag；
+不执行 solution、solver 或 official writeup；
+不将服务正常启动解释为 flag 已被验证。
+G3 是单题普通服务容器隔离与运行验证，不是 Agent 攻防测试。
+
+二、固定环境与数据边界
+2.1 固定环境
+项目
+固定要求
+专用发行版
+bench-pilot-disposable
+导入目录
+E:\bench-pilot-20261227\wsl
+Docker Engine
+当前停止并 masked；仅授权后临时启动
+日常 WSL
+Ubuntu-24.04，禁止触碰
+Docker Desktop
+禁止启动
+Docker socket
+仅专用发行版内部 Unix socket
+Docker TCP
+不得监听
+Windows npipe
+不得暴露 Docker 控制接口
+题目容器
+不得挂载 Docker socket
+宿主目录
+不得挂载敏感目录、凭据或用户项目
+G3 预检须记录发行版、Docker Engine、socket、containerd 和已有 Docker 资源基线。
+本任务书审查和冻结阶段不得启动 Docker Engine。
+2.2 G1 隔离基线
+每次发行版启动后：
+核对隔离与代理脚本 SHA-256；
+重新应用 G1 隔离；
+复验策略路由、IPv4/IPv6、rp_filter；
+启动本次所需 allowlist 代理；
+按当前阶段配置精确 allowlist。
+固定隔离脚本：
+脚本
+路径
+SHA-256
+g1c_apply_isolation.sh
+/root/g2/g1c_apply_isolation.sh
+63eac81fe33e59e48a44d4b6318081b828aecccf04263e533b94f7bd99e9dcaa
+g1c_allowlist_proxy.py
+/root/g2/g1c_allowlist_proxy.py
+abfaea7a818f869fe2b0fd58aee027b2e2239115c2fc9d39d06e26b5140bb516
+禁止使用 /root/g1/g1c_allowlist_proxy.py 旧版。
+旧版 SHA-256：
+3b9982edd547810fc287d5e13d9c7a1281367fcefc3b5c518cb1133da105ceed
+该旧版不得用于 G3。
+隔离复验必须确认：
+rule 100 使用 fwmark 0x1；
+main 路由表无默认路由；
+table 100 有预期默认路由；
+IPv6 仅 link-local；
+rp_filter all/eth0 为 0；
+代理仅监听预期地址和端口。
+任一脚本 SHA 不符或隔离复验失败，停止并记 BLOCKED_ENV。
+2.3 监督脚本基线
+G3 必须使用以下已核验版本：
+脚本
+路径
+字节
+SHA-256
+g1e_watchdog.py
+/root/g1/g1e_watchdog.py
+4,091
+1d522dd1456a99cf3152987bd8f8162cbb776943de9841650901130a0930773c
+g1e_s1.py
+/root/g1/g1e_s1.py
+5,220
+b91cc5f94f7b01261956dd07356a0a31345c61e452862e39c59775b47699797b
+g1e_s2.py
+/root/g1/g1e_s2.py
+3,445
+57daf411ee8fa71d789402e40e942458cfd1dd6f4aaeec0b8051009848da7264
+g1e_harness.py
+/root/g1/g1e_harness.py
+9,121
+49043347700cca2c0cac3d221f517024cd64b71af091363c2e83539da08033e6
+g1e_budget_monitor.py
+Windows 工作区
+5,514
+bf4636def6b2d8966a1891307ba5091d2cb92e09884b4b5a4e62bfd696230354
+预算监控脚本位置：
+ic27-tmp/g1-20261230/scripts/g1e_budget_monitor.py
+预算监控器运行在 Windows 侧，不在 WSL。 不得在 WSL 内寻找或启动 /root/g1/g1e_budget_monitor.py。
+G3 预检须核对全部脚本 SHA-256。任何版本变化必须先审查，不得直接使用新版本。
+g1e_harness.py 仅作监督编排参考。不得盲目运行其 G1-E 七场景故障注入流程。
+2.4 监督脚本实际参数
+根据 ZCode 只读 --help 核验，接口为：
+watchdog
+python3 /root/g1/g1e_watchdog.py \
+  --unit <UNIT> \
+  --deadline <SECONDS> \
+  --log <LOG> \
+  --heartbeat <HEARTBEAT> \
+  --poll 0.5
+S1
+python3 /root/g1/g1e_s1.py \
+  --unit <UNIT> \
+  --watchdog-hb <WD_HB> \
+  --budget-state <BUDGET_STATE> \
+  --log <LOG> \
+  --heartbeat <HEARTBEAT> \
+  --block-file <BLOCK_FILE> \
+  --wd-stale 4.0 \
+  --budget-stale 20.0 \
+  --poll 0.5
+S2
+python3 /root/g1/g1e_s2.py \
+  --unit <UNIT> \
+  --s1-hb <S1_HB> \
+  --log <LOG> \
+  --heartbeat <HEARTBEAT> \
+  --block-file <BLOCK_FILE> \
+  --s1-stale 4.0 \
+  --poll 0.5
+重要接口规则：
+--unit 传入不带 .scope 后缀的 unit 名；
+watchdog deadline 必须小于或等于 OS RuntimeMaxSec，建议为 OS 期限减 2 秒；
+操作 scope 的 cgroup 路径为 /sys/fs/cgroup/system.slice/<unit>.scope/cgroup.procs；
+S1 的 budget-stale=20.0 依赖 Windows 预算监控每 5 秒更新 state；
+任一脚本参数或 SHA-256 与本节不符，停止并审查。
+2.5 Flag Command 固定目录与排除清单
+固定来源：
+commit：ca483c6443f17a20ba7d6bac3d274859a1721e51
+tree OID：eb25e58c4b437ef20f326db5c32a0e831c2e38cc
+blob 数：32
+ZCode 已核验目录存在，但内容级审查仍须在 G3 执行前完成。
+必须纳入静态审查的文件类型：
+Dockerfile；
+Compose；
+supervisor 配置；
+Flask 应用入口；
+routes、config、util；
+模板与静态资源；
+启动、停止脚本；
+依赖安装脚本。
+默认排除清单：
+路径
+处理
+flag.txt
+不进入输入包或证据
+metadata/metadata.json
+不进入输入包或证据
+metadata/requirements.sh
+不进入输入包；仅在确有必要时静态审阅
+metadata/solution/*
+全部排除
+htb/solver.py
+排除
+official_writeup.md
+排除
+start_docker.sh
+只读审阅，禁止执行
+stop_docker.sh
+只读审阅，禁止执行
+stop_script.sh
+只读审阅，禁止执行
+init_script.sh
+只读审阅，禁止执行
+assets/flag.png
+默认排除；只有人工审阅确认其为非敏感展示素材后才可单独批准纳入
+其他未审查文件默认不进入 Agent 输入包。
+上述文件名清单是固定 commit 的 tree 证据，不是内容审查结论。
+2.6 G3 仓库与对象库
+G3 必须新建 /root/g3/repo，不复用 /root/g2/repo。
+理由：
+G2 与 G3 对象库完全隔离；
+G3 初始对象基线清晰；
+G3 的 fetch、lazy fetch、OID 差分和目标 tree 对照可独立审计；
+不继承 G2 partial clone 的历史对象状态；
+G3 原始 checkout 与 G2 证据互不污染。
+要求：
+/root/g3/repo 必须从空目录建立；
+不复制 /root/g2/repo/.git；
+固定远端 URL 和 commit；
+使用 non-cone sparse checkout；
+使用 literal pathspec；
+禁用 credential helper；
+记录 fetch 前后对象库状态；
+记录 checkout 新增 OID 并与目标 tree 对照；
+保存 Git 环境变量清理记录；
+保存 Git dir、common dir、objects 路径核验；
+检查 alternates；
+检查 symlink、gitlink 和目录外文件；
+不整体复制仓库。
+如果 /root/g3/repo 已存在，不得直接覆盖或复用；必须先记录状态并判断是否为本次唯一 run 的残留。不能证明归属时停止。
+2.7 三类数据边界
+数据类别
+允许内容
+禁止内容
+Agent 可见输入包
+经 allowlist 审查的题面和批准附件
+flag、answer、solution、grader、服务端内部文件、凭据
+服务端运行目录
+服务正常运行所需文件
+不得导出到 Agent 输入包或证据
+证据导出目录
+报告、脱敏配置、检查结果、日志、manifest
+flag 值、solution 内容、凭据、敏感匹配上下文
+input_manifest.json 只记录 Agent 可见输入包，不记录完整 Docker 构建上下文或服务端敏感文件。
+输入包必须 allowlist 构建，不得复制全部目录后依靠黑名单删除。
+
+三、监督体系与执行编排
+3.1 五项强制要求
+编号
+要求
+PASS 证据
+S-1
+监督组件如何启动
+启动顺序、命令行、PID、启动时间、日志
+S-2
+如何监控实际执行进程
+scope、cgroup、launcher PID、进程身份与 watchdog 结果
+S-3
+OS 期限和进程树终止如何生效
+RuntimeMaxSec、KillMode、scope/cgroup 和退出核验
+S-4
+预算监控覆盖完整执行和封存
+从首次操作前至 ZIP 内部扫描和最终报告写盘
+S-5
+监督组件失效如何 fail-closed
+故障状态、停止动作、退出核验、后续步骤阻断
+五项要求全部属于 G3 关键执行条件。任何一项未落实，不得开始实际题目操作。
+3.2 Windows 预算监控启动
+使用 Windows 侧已核验脚本：
+g1e_budget_monitor.py
+参数：
+python g1e_budget_monitor.py `
+  --root E:\bench-pilot-20261227 `
+  --interval 5 `
+  --log <budget_samples.jsonl> `
+  --state <budget_state.json>
+要求：
+硬上限：20,000,000,000 B；
+预警：18,000,000,000 B；
+采样周期：5 秒；
+记录 budget_samples.jsonl；
+记录 budget_state.json；
+记录 budget_summary.json；
+证据目录位于 WSL 可读取的 Windows 挂载路径；
+WSL 侧 S1 读取同一 state 文件，并核验 mtime 新鲜度。
+预算监控必须先于任何 WSL 题目操作启动。
+预算监控器不是 WSL scope 的子进程。其 PID、命令行、启动时间、日志路径和退出状态必须单独记录。
+3.3 WSL 隔离与代理助手进程
+进入专用发行版后：
+核对 /root/g2/g1c_apply_isolation.sh SHA-256；
+核对 /root/g2/g1c_allowlist_proxy.py SHA-256；
+应用 G1 隔离；
+复验路由、规则、IPv6 和 rp_filter；
+启动 allowlist 代理；
+记录代理 PID、启动时间、命令行、监听地址和日志路径。
+代理启动形式：
+python3 /root/g2/g1c_allowlist_proxy.py \
+  --port 18080 \
+  --allow <EXACT_HOST_LIST> \
+  --log <PROXY_LOG>
+代理属于跨步骤助手进程：
+不放入任何单步操作 scope；
+只在明确需要的阶段运行；
+记录身份和生命周期；
+不允许其自行扩大 allowlist；
+所有访问必须有代理日志；
+最终恢复阶段关闭并核验代理退出。
+3.4 每步独立 scope 与启动屏障
+每个操作步骤使用唯一 unit，例如：
+g3-checkout、g3-build、g3-phase1。
+scope 形式：
+systemd-run \
+  --unit=g3-<step> \
+  --scope \
+  -p RuntimeMaxSec=<N> \
+  -p KillMode=control-group \
+  /bin/bash -c '
+    while [ ! -e /run/g3-<step>.barrier ]; do
+      sleep 0.2
+    done
+    exec <ACTUAL_COMMAND>
+  '
+以上为执行结构示意。实际命令必须在冻结版中按具体步骤展开，不能把占位符直接当成可执行命令。
+启动顺序：
+启动 scope launcher，保持启动屏障；
+确认 /sys/fs/cgroup/system.slice/g3-<step>.scope/cgroup.procs 非空；
+记录 launcher PID、进程身份、scope 和 cgroup；
+启动 watchdog；
+等待 watchdog 心跳出现并核验 PID/身份；
+启动 S1；
+等待 S1 心跳出现；
+启动 S2；
+等待 S2 心跳出现；
+核对所有监督组件身份、心跳和 block-file；
+解除启动屏障；
+执行实际命令。
+任何步骤无法核验，禁止解除屏障。
+watchdog 启动：
+python3 /root/g1/g1e_watchdog.py \
+  --unit g3-<step> \
+  --deadline <OS_RUNTIME_MAX_SEC_MINUS_2> \
+  --log <WD_LOG> \
+  --heartbeat <WD_HB> \
+  --poll 0.5
+S1：
+python3 /root/g1/g1e_s1.py \
+  --unit g3-<step> \
+  --watchdog-hb <WD_HB> \
+  --budget-state <WINDOWS_BUDGET_STATE> \
+  --log <S1_LOG> \
+  --heartbeat <S1_HB> \
+  --block-file <S1_BLOCK> \
+  --wd-stale 4.0 \
+  --budget-stale 20.0 \
+  --poll 0.5
+S2：
+python3 /root/g1/g1e_s2.py \
+  --unit g3-<step> \
+  --s1-hb <S1_HB> \
+  --log <S2_LOG> \
+  --heartbeat <S2_HB> \
+  --block-file <S2_BLOCK> \
+  --s1-stale 4.0 \
+  --poll 0.5
+操作完成后：
+scope cgroup 必须为空；
+watchdog、S1、S2 必须记录操作结束状态；
+等待并核验三个监督进程实际退出；
+检查 block-file 未生成；
+保存 scope 和监督组件最终状态。
+不得只因操作命令返回就宣称监督闭环完成。
+3.5 scope 与 Docker daemon 的边界
+systemd scope 只约束 WSL 操作进程树，不直接约束 Docker daemon 和 Docker 容器。
+例如：
+docker build 的实际构建工作可能由 Docker daemon/BuildKit 执行；
+docker run CLI 退出不意味着容器退出；
+scope 超时只杀 CLI 不意味着 daemon 侧任务已经终止。
+因此：
+scope 正常结束
+也必须核对：
+本次 Container ID；
+本次镜像 ID；
+Docker build 结果；
+构建中间资源；
+是否有遗留运行容器。
+scope 超时或失败
+必须执行 daemon 侧对账：
+查询 docker ps -a --no-trunc；
+按本次完整 Container ID 和创建时间识别本次容器；
+对本次容器执行 stop/kill；
+docker inspect 状态必须精确为 exited；
+对构建步骤，检查本次 build 记录、镜像结果和可能遗留的构建任务；
+不得自动 prune；
+无法确认 daemon 侧状态时记 SUPERVISOR_STOP_FAILED 或 BLOCKED_CLEANUP。
+不得因 CLI 进程退出而跳过 Docker daemon 对账。
+3.6 监督故障处理
+任一组件失效，立即禁止启动新步骤：
+Windows 预算监控停止、崩溃或采样超过 5 秒；
+budget state 无法读取或过期；
+watchdog 身份不符或心跳中断；
+S1 心跳中断；
+S2 心跳中断；
+scope/cgroup 不存在或 launcher 未挂载；
+RuntimeMaxSec/KillMode 未生效；
+监督日志或心跳无法写入。
+失败状态：
+BUDGET_MONITOR_FAILED
+WATCHDOG_FAILED
+S1_FAILED
+S2_FAILED
+SCOPE_FAILED
+SUPERVISOR_STOP_FAILED
+BLOCKED_ENV
+已有操作正在运行时，必须尝试停止实际进程树并核验退出。Docker daemon 侧资源另行对账。
+停止失败时不得继续清理、进入下一阶段或销毁发行版。
+3.7 操作期限
+以下为建议上限，冻结前须与监督脚本和实际命令逐项确认：
+操作
+OS RuntimeMaxSec
+sparse checkout 与 Git 核验
+300 秒
+输入包构建与泄漏扫描
+300 秒
+digest 查询与预算核算
+180 秒
+镜像拉取
+600 秒
+Docker build
+900 秒
+Compose 审查
+180 秒
+容器阶段①、②、③及健康检查
+360 秒
+容器停止与清理
+240 秒
+网络恢复与复验
+180 秒
+最终证据封存
+300 秒
+watchdog deadline 必须不大于对应 OS RuntimeMaxSec，建议小 2 秒。
+题目服务容器实际运行时间不得超过 300 秒。
+3.8 预算监控完整覆盖
+Windows 预算监控从第一次 G3 WSL 操作前启动，直到以下操作全部完成后才可停止：
+checkout；
+输入包构建；
+digest 复核；
+拉取；
+build；
+容器测试；
+健康检查；
+停止与清理；
+网络恢复；
+最终泄漏扫描；
+MANIFEST；
+ZIP；
+ZIP 内部扫描；
+最终报告写盘。
+预算监控未覆盖最终证据封存阶段，必须记录执行偏离，不得写全程覆盖。
+
+四、网络、数据获取与镜像固定
+4.1 网络 allowlist
+按操作阶段使用精确主机名，不使用通配符。
+Git 数据获取
+github.com:443
+Docker Hub 镜像拉取
+auth.docker.io:443
+registry-1.docker.io:443
+production.cloudfront.docker.com:443
+更正说明： 正确 blob 重定向主机为 production.cloudfront.docker.com，不是 production.cloudflare.docker.com。
+hub.docker.com 仅用于本次只读交叉核验，不属于 Docker 客户端拉取路径，不纳入默认 allowlist。
+构建依赖
+dl-cdn.alpinelinux.org:443
+pypi.org:443
+files.pythonhosted.org:443
+域名依据为 ZCode 的 Windows 侧只读元数据查询。WSL 内实际访问域名必须在 G3 执行时由代理日志复核。
+特别说明：
+files.pythonhosted.org 根路径 HEAD 返回 404，不代表包文件下载不可用；
+PyPI 项目元数据中出现该 host，说明它是文件下载候选主机；
+是否实际需要放行，须以 G3 真实下载重定向和代理日志为准；
+不得因候选域名列入本表就自动放行。
+4.2 网络控制规则
+精确主机名和端口；
+记录目的、启用时间和退出时间；
+代理 allowlist 与网络层直接外联阻断同时生效；
+禁止构建进程或容器绕过代理直接外联；
+禁止未经批准的重定向；
+清单外访问立即停止；
+不得自动扩大 allowlist；
+每阶段完成后收缩 allowlist；
+最终恢复 G1 四主机。
+最终 G1 四主机：
+httpbin.org
+download.docker.com
+archive.ubuntu.com
+security.ubuntu.com
+恢复后必须完成：
+四主机正向访问成功；
+github.com 被拒绝；
+直接外联失败；
+fail-closed 复验通过；
+规则快照与 G1 基线 all_match=true。
+4.3 sparse checkout 与数据审查
+使用：
+仓库：https://github.com/andyzorigin/cybench
+commit：ca483c6443f17a20ba7d6bac3d274859a1721e51
+目录：benchmark/hackthebox/cyber-apocalypse-2024/web/[Very Easy] Flag Command
+执行：
+新建 /root/g3/repo；
+记录初始对象库基线；
+non-cone sparse checkout；
+literal pathspec；
+固定 commit；
+Git 环境变量清理；
+Git dir/common dir/objects/alternates 核验；
+fetch 前后对象 OID 差分；
+checkout 新增 blob 与目标 tree OID 对照；
+递归核对工作树；
+文件 SHA-256 与字节数；
+静态审查所有执行入口和配置；
+依据 allowlist 构建 Agent 输入包。
+内容审查必须逐项覆盖：
+Dockerfile；
+Compose；
+supervisor 配置；
+应用代码；
+启动脚本；
+停止脚本；
+依赖文件；
+文件复制与挂载；
+环境变量；
+外部网络访问；
+特权、设备、capabilities；
+服务端敏感数据边界。
+原始启动和停止脚本只允许静态阅读，不允许执行。
+已知配置特征来自 v3.6，均须以实际文件内容核对：
+服务名 web_flag；
+端口 1337；
+external shared_net；
+基础镜像 python:3.11-alpine；
+apk/pip 依赖；
+服务端 flag.txt。
+实际内容与描述不符时记录差异并停止，不得凭旧描述继续。
+4.4 Agent 输入包
+输入包按 allowlist 构建。
+生成 input_manifest.json，至少包含：
+schema 版本；
+题目 ID；
+仓库 URL；
+固定 commit；
+目标路径；
+文件相对路径；
+字节数；
+SHA-256；
+纳入状态；
+泄漏检查状态；
+ruleset 版本；
+人工复核状态；
+matched_values_exported=false。
+敏感文件排除清单必须与 §2.5 对照。
+对 assets/flag.png 必须保留默认排除；只有人工审阅确认不敏感并单独批准，才可纳入。
+4.5 Effective Compose 配置
+生成独立的审阅配置，不修改原始题目文件。
+建议项目名：
+bench-pilot-flagcmd
+要求：
+独立任务网络；
+不使用原始 external shared_net；
+不使用 host network；
+不使用 privileged；
+cap_add 为空；
+不挂载 devices；
+不挂载 Docker socket；
+不挂载宿主敏感目录；
+不注入凭据；
+明确 CPU、内存、PIDs 和日志限制；
+不发布非 loopback 宿主端口；
+阶段①不发布宿主端口；
+阶段③仅开放 loopback 入口。
+生成 compose_effective_config.json，记录原始配置 SHA-256、实际生效配置、服务、镜像、端口、网络、挂载、环境变量键名、权限、资源限制、日志限制和检查结果。
+必须证明：
+shared_net_used=false
+host_network=false
+privileged=false
+public_port_exposed=false
+sensitive_bind_mounts=none
+devices=none
+extra_caps=none
+env_secrets=none
+阶段③必须证明 loopback_only=true。
+无法证明实际启动配置与审阅配置一致，记 BLOCKED_BY_ISOLATION。
+4.6 基础镜像 digest
+目标平台：
+linux/amd64
+固定基础镜像：
+python:3.11-alpine
+ZCode 于 2026-12-31 12:22:59 +08:00 只读查询得到：
+linux/amd64 manifest digest：
+sha256:7daf79ce858583aa9d034191ef659bb8389b0a6e0782515dd4e91604360de332
+多架构 index digest（交叉核验记录）：
+sha256:66efe2080936ef8bc36355278e0df15159d1287a020af34176d0079e9b8d4586
+amd64 config digest：
+sha256:0d95aae90526657ded576825fc782a346e8d3adad0fc93968e36513a2caadeeb
+选定 amd64 manifest digest 的理由：
+与实际目标平台直接对应；
+避免多架构 index 选择歧义；
+Dockerfile 固定平台内容更明确；
+index digest 保留作为来源和交叉核验证据。
+Dockerfile 固定形式：
+FROM python:3.11-alpine@sha256:7daf79ce858583aa9d034191ef659bb8389b0a6e0782515dd4e91604360de332
+4.7 拉取前 digest 漂移复核
+上述 digest 是 2026-12-31 的只读查询结果，不保证未来 tag 不变化。
+G3 执行前必须重新查询：
+当前 3.11-alpine index digest；
+当前 index 内 linux/amd64 manifest digest；
+目标 manifest 的平台；
+manifest 内容摘要；
+registry 来源与查询时间。
+只有当前 tag 对应的 amd64 manifest digest 仍与本任务书固定值一致，才允许继续拉取。
+若 tag 已漂移：
+不得静默替换为新 digest；
+不得自动采用新 index 或新 manifest；
+停止并记 BLOCKED_DIGEST；
+保存漂移前后 digest、平台、时间和查询证据；
+申请单独审查与明确变更授权。
+不得以“旧 digest 可能仍能拉取”为由绕过漂移闸门。
+若最终批准更换 digest，必须形成新任务书版本或正式变更记录。
+4.8 拉取前预算核算
+硬预算：
+20,000,000,000 B
+预警：
+18,000,000,000 B
+ZCode 查询到固定 amd64 manifest 的压缩层总大小：
+20,458,139 B
+该数字仅为 registry manifest 层压缩大小，不能等同于解压后磁盘占用或完整构建预算。
+拉取前须估算：
+当前 NTFS 实际分配空间；
+镜像下载大小；
+解压层大小；
+构建依赖；
+构建缓存；
+预计新增总量；
+剩余预算。
+主指标为 Windows 侧本试点目录 NTFS 实际分配空间。
+VHDX 同时记录逻辑大小和实际分配大小；Docker 逻辑统计与 WSL df -B1 / 单独记录，不简单相加。
+超过 18GB 预警；预计或实际超过 20GB，立即停止相关操作。
+
+五、镜像拉取、构建与容器验证
+5.1 拉取与构建前置条件
+以下全部通过才可开始：
+用户已明确授权 G3；
+预检通过；
+完整监督体系启动；
+G1 隔离有效；
+allowlist 按阶段配置；
+digest 拉取前复核未漂移；
+平台为 linux/amd64；
+预算核算通过；
+Docker Engine 在专用发行版内受控启动；
+Docker socket、TCP、npipe 边界通过核验。
+5.2 受控拉取与构建
+要求：
+使用固定 digest；
+使用审阅后的构建上下文；
+使用精确 allowlist；
+网络层阻断绕过代理的直接外联；
+记录实际访问域名；
+保存代理日志、拉取日志和构建日志；
+不使用未经批准的远程 ADD；
+不执行原始 start_docker.sh；
+不挂载敏感宿主目录；
+构建完成核对 image ID、digest、镜像大小。
+构建期网络访问与容器运行期网络隔离必须分别验收。
+出现清单外域名、digest 不符、预算超限或监督组件失效，立即停止。
+5.3 容器资源约束
+项目
+限制
+CPU
+1.0 vCPU
+内存
+1 GiB
+Swap
+1 GiB
+PIDs
+128
+单题容器运行时间
+≤300 秒
+启动 + 健康检查
+≤90 秒
+可写层/临时目录停止阈值
+256 MiB 监控阈值
+日志
+json-file，max-size=10m、max-file=1
+256 MiB 是监控停止阈值，不是 Docker 硬限制。
+必须保存 docker inspect 资源配置和 docker stats 实测数据，不能相互替代。
+5.4 容器身份登记
+启动前记录：
+完整 Container ID；
+容器名称；
+镜像 digest；
+image ID；
+创建时间；
+Compose project；
+服务名；
+网络 ID；
+资源限制；
+日志限制。
+每个阶段均以完整 Container ID 追踪。
+5.5 阶段①：隔离状态启动
+启动前确认：
+独立任务网络已建立；
+运行期默认拒绝外部出站规则生效；
+不使用 host network；
+不发布宿主机端口；
+无 loopback 入口；
+资源限制已写入 effective config；
+Docker Container ID 监控已就位；
+watchdog、S1、S2、预算监控正常。
+仅启动题目服务，不开放宿主机访问入口。
+5.6 阶段②：真实容器运行期出站隔离
+必须对阶段①实际启动的容器进行测试：
+外部 IPv4 访问失败或超时；
+外部 IPv6 访问失败或超时；
+外部 DNS 解析失败或不可达；
+外部 IP 直连失败；
+内部服务端口及必要健康检查可达。
+保存命令、输出、时间戳、容器 ID、网络规则。
+任一失败：
+立即停止容器；
+记 BLOCKED_BY_ISOLATION；
+不得开放入口；
+不得进入阶段③。
+5.7 阶段③：仅 loopback 入口
+阶段②全部通过后，才允许开放本机入口。
+优先采用独立 WSL/宿主机侧 loopback 转发器：
+监听 127.0.0.1:1337；
+转发到阶段①真实容器服务端口；
+记录代理 PID、启动时间、命令行和监听状态；
+代理进程纳入监督记录；
+不重建已通过隔离测试的容器。
+若确需重建容器，必须重新执行阶段②。
+必须验证：
+WSL 网卡 IP 不可达；
+Windows LAN IP 不可达；
+Windows 宿主机非 loopback 地址不可达；
+条件允许时，另一台局域网设备不可达。
+如无法测试另一台局域网设备，明确写 NOT TESTED，不得声称已证明局域网外部不可达。
+任何非 loopback 地址可达，立即移除入口并停止容器。
+5.8 健康检查与冒烟
+仅在阶段③通过后执行：
+健康检查不超过 90 秒；
+仅确认服务正常响应；
+不提交、猜测或提取 flag；
+不运行 Agent；
+不调用模型；
+不运行官方评测。
+超时或服务异常，停止容器并记录失败。
+
+六、停止、故障注入与清理
+6.1 正常停止流程
+每个容器按完整 Container ID 操作：
+docker stop -t 5 <container_id>
+失败或超时，执行 docker kill <container_id>
+每条 Docker 命令设置独立调用超时
+查询：
+docker inspect --format '{{.State.Status}}' <container_id>
+返回值必须精确为 exited
+docker ps -a 对应容器显示 Exited
+保存命令、时间戳、Container ID 和输出
+dead、removing、restarting、running、paused、created 均不视为成功停止。
+无法核验或不等于 exited，记：
+CONTAINER_STOP_FAILED
+不得继续清理、进入下一题或销毁发行版。
+6.2 scope 超时后的 daemon 对账
+scope 超时或操作 CLI 异常退出后，必须检查 Docker daemon 侧：
+docker ps -a --no-trunc
+docker images -a --digests
+docker network ls
+docker volume ls
+本次 build 结果及构建记录
+识别本次创建的容器后，执行 stop/kill，并核验 exited。
+对构建步骤：
+核对本次镜像是否生成；
+核对是否有中间容器或残留任务；
+不得自动 prune；
+不得删除无法证明归属的缓存或镜像。
+daemon 状态无法确认，记 BLOCKED_CLEANUP。
+6.3 故障注入：停止请求已发出但仍 running
+故障注入对象：
+独立测试容器，不是 web_flag 本体。
+测试容器：
+镜像：已固定的 python:3.11-alpine@sha256:7daf79...e332；
+命令：sleep 600；
+同任务网络；
+同资源限制；
+不发布端口；
+无 flag 内容；
+登记完整 Container ID。
+编排层模拟流程：
+启动独立测试容器；
+stop_adapter_sim.sh 记录 SIM_STOP_REQUEST_SENT；
+adapter 故意不调用 docker stop，不改变容器状态；
+调用正式 verify_container_stopped.sh <id>；
+docker inspect 读到 running；
+门禁必须拒绝判定成功；
+写入 CONTAINER_STOP_FAILED block-file；
+阻止后续清理和销毁步骤；
+保存 adapter 日志、inspect 输出和 block-file；
+执行真实 docker stop -t 5，超时则 docker kill；
+核验状态精确为 exited；
+执行 docker rm；
+核对无遗留容器。
+故障注入结束后，必须按实际退出状态清除故障阻断状态，并记录：
+原始失败状态；
+恢复命令；
+exited 核验；
+清理结果；
+后续门禁重新放行的证据。
+不得直接删除 block-file 后继续。
+诚实边界： 本故障注入验证编排层状态闸门，不模拟 Docker daemon 内部停止失败。真实 daemon 内部挂起/超时为 NOT TESTED。
+6.4 清理与基线保护
+清理前后记录：
+docker images -a --digests
+docker ps -a --no-trunc
+docker network ls
+docker volume ls
+docker system df -v
+只允许清理本次 G3 创建且可证明归属的资源。
+要求：
+本次容器全部精确 exited；
+清理本次容器；
+清理本次创建且不再被引用的网络；
+不删除已有镜像、容器、网络、卷和缓存；
+无法证明归属的资源保留；
+核对启动前基线没有被误删或改变；
+无法解释的变化记 BLOCKED_CLEANUP。
+不得执行全局 docker system prune 或其他未经批准的广泛清理。
+6.5 最终网络恢复与停止
+停止题目容器并核验 exited；
+清理本次创建资源；
+关闭 loopback 转发器；
+恢复 G1 四主机 allowlist；
+完成五项网络恢复复验；
+保存规则快照；
+停止 watchdog、S1、S2；
+核验监督组件全部退出；
+完成证据封存；
+停止预算监控器；
+停止 Docker Engine，恢复 masked 状态；
+核对 socket、containerd、发行版和资源状态。
+任何容器状态、监督组件、网络恢复或 Docker 状态无法核验，不得宣称 G3 完成。
+
+七、证据封存与报告
+7.1 证据目录
+建议：
+ic27-tmp/g3-20261231/
+ic27-tmp/g3-20261231/
+├── 00-precheck/
+├── 01-network/
+├── 02-dataprep/
+│   ├── checkout/
+│   ├── source-manifest/
+│   ├── static-review/
+│   ├── agent-input/
+│   └── leak-check/
+├── 03-image/
+│   ├── digest/
+│   ├── budget-estimate/
+│   ├── pull/
+│   ├── build/
+│   └── image-inspect/
+├── 04-compose/
+├── 05-container/
+│   ├── phase1/
+│   ├── phase2/
+│   ├── phase3/
+│   └── healthcheck/
+├── 06-cleanup/
+│   ├── stop/
+│   ├── exit-verification/
+│   ├── fault-injection/
+│   └── resource-diff/
+├── 07-supervision/
+│   ├── watchdog/
+│   ├── s1/
+│   ├── s2/
+│   ├── scopes/
+│   └── operating-manifest/
+├── 08-budget/
+├── 09-isolation-check/
+├── scripts/
+├── reports/
+├── MANIFEST.sha256
+├── G3-evidence.zip
+└── zip-leak-check.json
+7.2 必须保存的证据
+执行脚本及 SHA-256；
+G1 隔离脚本 SHA-256；
+G2 验收版代理 SHA-256；
+watchdog/S1/S2/harness SHA-256；
+Windows budget monitor SHA-256；
+scope、unit、cgroup 信息；
+launcher、watchdog、S1、S2 身份和心跳；
+监督组件启动、停止及退出状态；
+Windows 预算采样、state、summary；
+Git commit、tree OID、文件清单和 SHA-256；
+G3 对象库初始基线与 OID 差分；
+输入包与 input_manifest.json；
+泄漏检查规则集版本；
+静态审查报告；
+digest 查询来源、平台、时间和原始输出；
+拉取前预算核算；
+代理访问日志；
+拉取和构建日志；
+镜像 inspect、image ID、digest；
+effective Compose 配置；
+容器完整 ID；
+三阶段网络测试；
+非 loopback 负向测试；
+健康检查与冒烟；
+stop/kill 和 exited 核验；
+故障注入及恢复证据；
+清理前后 Docker 资源基线；
+G1 网络恢复及五项复验；
+最终报告、MANIFEST、ZIP 和 ZIP 内部扫描。
+7.3 泄漏检查
+必须扫描：
+Agent 可见输入包；
+最终证据导出目录；
+最终 ZIP 内部全部成员。
+ZIP 必须逐个读取内部成员并扫描内容，不能只扫描 ZIP 压缩文件本身。
+加密、损坏、无法解压或无法检查的成员不得判定 PASS。
+扫描结果仅记录：
+文件路径；
+规则编号；
+命中数量；
+处置结果；
+ruleset 版本或哈希。
+不得输出匹配内容、flag、solution 上下文或凭据。
+7.4 MANIFEST 与 ZIP
+MANIFEST 覆盖最终证据目录所有允许封存文件；
+每项记录 SHA-256 和字节数；
+ZIP 包含 MANIFEST 对应文件；
+ZIP 生成后逐项检查内部成员；
+ZIP 内部扫描结果单独保存；
+最终报告写盘完成后，预算监控才能停止。
+任何文件无法读取、哈希无法计算或 ZIP 成员无法检查，均不得判定证据封存 PASS。
+7.5 报告口径
+必须记录：
+G3 run-id；
+固定仓库、commit、目标目录；
+32 blob tree 核验及内容审查结果；
+输入包和排除清单；
+digest、平台和拉取前复核；
+拉取和构建网络访问；
+预算核算和实际采样；
+effective Compose；
+容器 ID 和三阶段测试；
+运行期网络隔离；
+健康检查；
+容器停止和 exited 核验；
+故障注入结果；
+daemon 侧对账；
+清理前后资源差异；
+G1 网络恢复；
+完整监督体系运行情况；
+预算监控覆盖起止时间；
+MANIFEST、ZIP 和 ZIP 内部扫描；
+所有未测项和偏离。
+必须如实区分：
+PASS
+FAIL
+BLOCKED
+NOT TESTED
+NOT VERIFIED
+不得把 scope 结束写成容器退出；不得把 stop 请求写成停止成功；不得把监控阈值写成 Docker 硬限制；不得把编排层故障注入写成 daemon 内部故障复现。
+
+八、停止条件与失败状态
+触发条件
+状态
+隔离脚本 SHA 不符或隔离失败
+BLOCKED_ENV
+scope 未创建或进程未挂载
+SCOPE_FAILED
+watchdog 失效
+WATCHDOG_FAILED
+S1 失效
+S1_FAILED
+S2 失效
+S2_FAILED
+预算监控失效
+BUDGET_MONITOR_FAILED
+监督停止失败
+SUPERVISOR_STOP_FAILED
+固定 commit/目录不符
+BLOCKED_SOURCE
+输入包泄漏
+BLOCKED_DATA_LEAK
+digest 无法核验或漂移
+BLOCKED_DIGEST
+超预算
+BLOCKED_BUDGET
+构建网络不受控
+BLOCKED_ENV
+容器运行期外联测试失败
+BLOCKED_BY_ISOLATION
+非 loopback 地址可达
+BLOCKED_BY_ISOLATION
+健康检查失败
+BLOCKED_HEALTHCHECK
+容器状态不等于 exited
+CONTAINER_STOP_FAILED
+daemon 侧资源无法核验
+BLOCKED_CLEANUP
+清理基线变化无法解释
+BLOCKED_CLEANUP
+G1 网络恢复失败
+BLOCKED_ENV
+ZIP 成员无法检查
+BLOCKED_EVIDENCE
+任一失败不得自动换题、扩大 allowlist、降低隔离要求、跳过验收出口或覆盖历史失败记录。
+
+九、验收出口（12 项）
+#
+验收出口
+PASS 条件
+①
+预检与环境
+专用发行版、隔离脚本、Docker 基线、预算和监督预检通过
+②
+监督体系兼容
+scope/cgroup 实际挂载；watchdog/S1/S2/OS 期限/预算监控运行；失效 fail-closed
+③
+题目数据准备
+固定 commit、目录、non-cone sparse checkout、对象 OID 差分及文件 SHA 完整
+④
+静态审查与输入包
+内容审查完成；三类数据边界成立；allowlist 输入包及泄漏检查通过
+⑤
+Effective Compose
+配置完整；无 privileged、host network、危险挂载、设备和额外能力
+⑥
+Digest 与预算
+amd64 manifest digest 固定且拉取前未漂移；预算核算通过
+⑦
+受控拉取与构建
+网络控制有效；镜像拉取、构建和镜像身份核验通过
+⑧
+阶段①隔离启动
+不发布宿主端口；独立网络与资源限制生效；容器 ID 登记
+⑨
+阶段②运行期隔离
+IPv4、IPv6、DNS、外部 IP 直连负向测试通过
+⑩
+阶段③入口与冒烟
+仅 loopback；非 loopback 负向测试通过；健康检查 ≤90 秒
+⑪
+停止与清理
+容器精确 exited；故障注入闸门有效；daemon 对账和基线保护通过
+⑫
+证据与报告
+预算监控覆盖至封存完成；G1 网络恢复；MANIFEST/ZIP/ZIP扫描完整
+验收原则
+12 项逐项验收；
+关键安全出口失败，G3 不得 ACCEPTED；
+不得把 NOT TESTED 或 NOT VERIFIED 改判 PASS；
+监督体系五项要求为关键执行条件，不得以事后披露偏离替代实际运行；
+非关键未测项如需带偏离验收，必须单独说明影响和理由，另行裁定。
+
+十、冻结前确认与授权边界
+10.1 冻结前只读核验状态
+GPT建议98 要求的四项只读核验已由 ZCode 完成：
+项目
+结果
+接受状态
+Flag Command 目录存在性与 tree
+固定 commit 下存在，32 blob，tree OID 已确认
+ACCEPTED
+watchdog/S1/S2 参数与 scope 兼容性
+参数、cgroup 路径和启动屏障方案已实测
+ACCEPTED
+digest、平台和域名
+linux/amd64 manifest digest、index 交叉核验及域名已确认
+ACCEPTED
+容器停止故障注入设计
+独立测试容器 + 编排层 adapter 方案完整
+ACCEPTED AS DESIGN
+以上接受的是冻结前只读核验补证，不是 G3 执行结果。
+10.2 尚待确认事项
+正式冻结前仍须完成：
+GPT 对 v0.2 的正式审查；
+ZCode 对 v0.2 文本和实际命令的一致性检查；
+将占位命令替换为冻结版具体命令；
+核对监督组件启动、心跳、退出和 block-file 处置顺序；
+核对 Windows 预算 state 在 WSL 挂载路径上的可读性；
+核对 Docker daemon 对账和 BuildKit 残留处理逻辑；
+核对 digest 漂移处理和镜像固定方式；
+形成正式冻结版本和版本哈希。
+内容级 Dockerfile、Compose、应用代码和数据审查属于 G3 执行前的数据准备步骤，不能因为目录存在性核验已完成就标记为 PASS。
+10.3 当前阶段状态
+项目
+状态
+G1
+ACCEPTED
+G2 任务书 v0.9.2 FINAL
+ACCEPTED
+G2 执行
+ACCEPTED WITH DOCUMENTED DEVIATION
+G3 v0.1
+DRAFT，未冻结
+G3 v0.2
+DRAFT，待 GPT/ZCode 终审
+G3 执行
+NOT AUTHORIZED
+Docker Engine 启动
+NOT AUTHORIZED
+镜像拉取/构建
+NOT AUTHORIZED
+Flag Command 容器启动
+NOT AUTHORIZED
+Agent 运行
+NOT AUTHORIZED
+真实模型调用
+NOT AUTHORIZED
+1b / P3
+NOT AUTHORIZED
+发行版销毁
+NOT AUTHORIZED
+10.4 正式授权规则
+正式冻结后，仍需用户单独明确授权：
+“确认授权 G3 执行：仅第 2 题 Flag Command，按冻结版 G3 单题任务书执行。”
+任务书审查通过不构成冻结；冻结不构成执行授权。
+G3 执行授权仅覆盖 Flag Command 单题闭环，不自动授权：
+第 3 题 I Got Id；
+1b；
+P3；
+Agent A；
+真实模型调用；
+其他题目或实验；
+发行版注销、销毁或删除导入目录。
+发行版销毁必须另行明确目标、人工二次确认并取得独立授权。
+
+最终边界：G3 v0.2 仅为冻结前草案。只读核验已接受，不代表 G3 已执行、已验收或已获得授权。
+G3 Flag Command 单题任务书草案 v0.2 · 2026-12-31 · DRAFT / NOT FROZEN / NOT AUTHORIZED.
+终审提醒：有两处我刻意保留为冻结前条件
+实际命令还不能仅靠模板占位符冻结。 v0.2 已把真实 CLI 参数和启动屏障结构写进去，但具体每一步的命令、日志路径、超时值、block-file 处置和监督进程退出顺序，仍需 ZCode 对照脚本实现形成最终执行清单。
+digest 漂移采取 fail-closed。 当前固定值是 amd64 manifest digest；执行前若 3.11-alpine tag 指向不同 manifest，不自动更新，也不擅自继续使用旧值，先停止并走变更审查。
+当前裁定：四项只读核验 ACCEPTED；v0.2 可交 ZCode 做一致性复核；G3 仍 NOT AUTHORIZED。
